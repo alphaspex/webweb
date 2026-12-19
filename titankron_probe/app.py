@@ -142,6 +142,7 @@ async def routing_config(_request):
     return JSONResponse({
         "source_repo": TITANKRON_SOURCE_REPO,
         "source_commit": TITANKRON_SOURCE_COMMIT,
+        "meta_api_key_configured": bool(os.environ.get("META_API_KEY", "").strip()),
         "bridge_modules": _config_snapshot(),
         "provider_defaults": model_gateway.PROVIDER_DEFAULTS,
         "meta_adapter": {
