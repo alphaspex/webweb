@@ -50,5 +50,33 @@ app.post("/api/respond", rateLimit, async (req,res) => {
     res.status(502).json({ok:false,error:error.message || "Unable to reach Meta Model API."});
   }
 });
+
+app.get("/api/titankron/status", (_req, res) => {
+  res.json({ ok: true, key_configured: Boolean(process.env.MODEL_API_KEY) });
+});
+
+app.post("/api/titankron/probe", rateLimit, async (req, res) => {
+  if (!process.env.MODEL_API_KEY) {
+    return res.status(503).json({ ok: false, error: "MODEL_API_KEY is not configured on the webweb service." });
+  }
+  try {
+    const upstream = await fetch("https://titankron-router-probe.onrender.com/routing/probe", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-TitanKron-Meta-Key": process.env.MODEL_API_KEY
+      },
+      body: JSON.stringify(req.body ?? {})
+    });
+    const raw = await upstream.text();
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { data = { ok: false, error: raw || "Diagnostic service returned a non-JSON response." }; }
+    res.status(upstream.status).json(data);
+  } catch (error) {
+    res.status(502).json({ ok: false, error: error.message || "Could not reach TitanKron diagnostic service." });
+  }
+});
+
 app.get("/",(_req,res)=>res.json({service:"webweb-model-api",ui:"https://tzone-ui.onrender.com/muse.html"}));
 app.listen(process.env.PORT || 3000,"0.0.0.0",()=>console.log("webweb model API listening"));

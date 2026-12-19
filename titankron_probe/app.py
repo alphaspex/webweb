@@ -63,9 +63,16 @@ _rate_buckets = {}
 class TracingModelGateway(model_gateway.ModelGateway):
     """Observability-only subclass; delegates every provider operation unchanged."""
 
-    def __init__(self):
+    def __init__(self, request_meta_api_key=None):
         super().__init__(timeout_seconds=120.0)
         self.traces = []
+        self._request_meta_api_key = request_meta_api_key
+
+    def _resolve_api_key(self, provider, model_config):
+        # Wrapper-only injection: the original ModelGateway implementation remains verbatim.
+        if provider == "meta" and self._request_meta_api_key:
+            return self._request_meta_api_key, None
+        return super()._resolve_api_key(provider, model_config)
 
     def _post_openai_compatible(self, provider, model, url, api_key, body):
         event = {
@@ -193,7 +200,8 @@ async def routing_probe(request: Request):
         if not isinstance(cache_blocks, list):
             return JSONResponse({"ok": False, "error": "cache_blocks must be a JSON array."}, status_code=400)
 
-        gateway = TracingModelGateway()
+        forwarded_key = request.headers.get("x-titankron-meta-key", "").strip()
+        gateway = TracingModelGateway(request_meta_api_key=forwarded_key or None)
         bridge = bridge_class(gateway=gateway, max_retries=2)
         try:
             result = await run_in_threadpool(bridge.run_step, step_name, step_input, cache_blocks)
