@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Isolated Agent Framework — Product Shell</title>
+</head>
+<body>
+  <div id="app-root"></div>
+  <!-- Strict JS runtime load order (§4, §19): core.js -> bus.js -> engine.js -->
+  <script src="/_framework/core.js"></script>
+  <script src="/_framework/bus.js"></script>
+  <script src="/_framework/engine.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      function resolvePageName() {
+        const params = new URLSearchParams(window.location.search || "");
+        const fromQuery = params.get("page");
+        if (fromQuery && fromQuery.trim() !== "") {
+          return fromQuery.trim();
+        }
+        const path = window.location.pathname || "/";
+        if (path.startsWith("/page/")) {
+          const rest = path.slice("/page/".length).split("/")[0].trim();
+          if (rest !== "") {
+            return rest;
+          }
+        }
+        return "home";
+      }
+
+      const pendingLogPosts = [];
+
+      const TK_VERIFIER_STORAGE_KEY = "titankron_verifier_session";
+      const TK_BUILD_ROUND = 1;
+      const TK_ORIG_FETCH = window.fetch ? window.fetch.bind(window) : null;
+
+      function normalizeApiBase(raw) {
+        let b = String(raw || "").trim();
+        while (b.endsWith("/")) b = b.slice(0, -1);
+        if (b && !(b.startsWith("http://") || b.startsWith("https://"))) return "";
+        return b;
+      }
+
+      function readVerifierSession() {
+        try {
+          const raw = window.localStorage.getItem(TK_VERIFIER_STORAGE_KEY);
+          if (!raw) return null;
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.verifier_id === "string" && parsed.verifier_id.trim() !== "") {
+            return parsed;
+          }
+        } catch (_e) {}
+        return null;
+      }
+
+      function saveVerifierSession(verifierId, apiBase) {
+        const obj = {
+          verifier_id: String(verifierId).trim(),
+          api_base: normalizeApiBase(apiBase),
+          started_at: new Date().toISOString(),
+        };
+        try {
+          window.localStorage.setItem(TK_VERIFIER_STORAGE_KEY, JSON.stringify(obj));
+        } catch (_e) {}
+        return obj;
+      }
+
+      function clearVerifierSession() {
+        try {
+          window.localStorage.removeItem(TK_VERIFIER_STORAGE_KEY);
+        } catch (_e) {}
+      }
+
+      function resolveApiBase(sess) {
+        const fromSess = sess && sess.api_base ? normalizeApiBase(sess.api_base) : "";
+        if (fromSess) return fromSess;
+        return normalizeApiBase(window.__TITANKRON_API_BASE__ || "");
+      }
+
+      function buildApiUrl(path, sess) {
+        const base = resolveApiBase(sess);
+        if (base && typeof path === "string" && path.startsWith("/")) {
+          return base + path;
+        }
+        return path;
+      }
+
+      function extractHashParam(hashStr, key) {
+        const marker = key + "=";
+        const idx = hashStr.indexOf(marker);
+        if (idx === -1) return "";
+        let val = hashStr.slice(idx + marker.length);
+        const amp = val.indexOf("&");
+        if (amp !== -1) val = val.slice(0, amp);
+        try { val = decodeURIComponent(val); } catch (_e) {}
+        return val.trim();
+      }
+
+      function activateVerifierFromHash() {
+        const hash = String(window.location.hash || "");
+        const val = extractHashParam(hash, "__tk_verify");
+        if (!val) return;
+        const apiBase = extractHashParam(hash, "__tk_api");
+        saveVerifierSession(val, apiBase);
+        try {
+          if (window.history && typeof window.history.replaceState === "function") {
+            window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          }
+        } catch (_e) {}
+      }
+
+      function removeVerifierPill() {
+        const existing = document.getElementById("titankron-verifier-pill");
+        if (existing && existing.parentNode) {
+          existing.parentNode.removeChild(existing);
+        }
+      }
+
+      function deactivateVerifier(notifyServer) {
+        const prev = readVerifierSession();
+        clearVerifierSession();
+        removeVerifierPill();
+        if (notifyServer && prev && prev.verifier_id && TK_ORIG_FETCH) {
+          TK_ORIG_FETCH(buildApiUrl("/_framework/verifier/stop", prev), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ verifier_id: prev.verifier_id }),
+            keepalive: true,
+          }).catch(function () {});
+        }
+      }
+
+      function renderVerifierPill() {
+        const sess = readVerifierSession();
+        removeVerifierPill();
+        if (!sess || !document.body) return;
+        const pageName = resolvePageName();
+        const pill = document.createElement("div");
+        pill.id = "titankron-verifier-pill";
+        pill.setAttribute("data-verifier-active", "true");
+        pill.style.position = "fixed";
+        pill.style.right = "16px";
+        pill.style.bottom = "16px";
+        pill.style.zIndex = "2147483647";
+        pill.style.display = "flex";
+        pill.style.alignItems = "center";
+        pill.style.gap = "10px";
+        pill.style.padding = "8px 12px";
+        pill.style.borderRadius = "999px";
+        pill.style.background = "#0f172a";
+        pill.style.color = "#e2e8f0";
+        pill.style.border = "1px solid #22c55e";
+        pill.style.boxShadow = "0 6px 20px rgba(0,0,0,0.35)";
+        pill.style.fontFamily = "-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif";
+        pill.style.fontSize = "12px";
+
+        const dot = document.createElement("span");
+        dot.textContent = "●";
+        dot.style.color = "#22c55e";
+        pill.appendChild(dot);
+
+        const label = document.createElement("span");
+        label.id = "titankron-verifier-label";
+        label.textContent = "Verifier ON · " + sess.verifier_id.slice(0, 10) + " · " + pageName;
+        pill.appendChild(label);
+
+        const offBtn = document.createElement("button");
+        offBtn.id = "titankron-verifier-off-btn";
+        offBtn.type = "button";
+        offBtn.textContent = "OFF";
+        offBtn.style.background = "#ef4444";
+        offBtn.style.color = "#ffffff";
+        offBtn.style.border = "none";
+        offBtn.style.borderRadius = "999px";
+        offBtn.style.padding = "3px 10px";
+        offBtn.style.fontSize = "11px";
+        offBtn.style.fontWeight = "700";
+        offBtn.style.cursor = "pointer";
+        offBtn.addEventListener("click", function () {
+          deactivateVerifier(true);
+        });
+        pill.appendChild(offBtn);
+        document.body.appendChild(pill);
+      }
+
+      // Cast active verifier session ID + UI surface ID + UI origin to backend ServerEngine on fetch().
+      if (TK_ORIG_FETCH) {
+        window.fetch = function (input, init) {
+          const sess = readVerifierSession();
+          const apiBase = resolveApiBase(sess);
+          let targetInput = input;
+          if (apiBase && typeof input === "string" && input.startsWith("/") && !input.startsWith("/_framework/")) {
+            targetInput = apiBase + input;
+          }
+          if (!sess) {
+            return TK_ORIG_FETCH(targetInput, init);
+          }
+          const nextInit = Object.assign({}, init || {});
+          const hdrs = new Headers(nextInit.headers || (input instanceof Request ? input.headers : undefined));
+          hdrs.set("X-TitanKron-Verifier-Id", sess.verifier_id);
+          hdrs.set("X-TitanKron-UI-Id", resolvePageName());
+          hdrs.set("X-TitanKron-UI-Origin", String(window.location.origin || ""));
+          nextInit.headers = hdrs;
+          return TK_ORIG_FETCH(targetInput, nextInit);
+        };
+      }
+
+      activateVerifierFromHash();
+      renderVerifierPill();
+      window.__TITANKRON_VERIFIER = {
+        getSession: readVerifierSession,
+        buildRound: TK_BUILD_ROUND,
+        stop: function () { deactivateVerifier(true); },
+      };
+
+      function sendLogToFramework(entry) {
+        const sess = readVerifierSession();
+        if (!sess || !TK_ORIG_FETCH) {
+          return;
+        }
+        const uiOrigin = String(window.location.origin || "");
+        const enriched = Object.assign({}, entry || {}, {
+          verifier_id: sess.verifier_id,
+          ui_id: resolvePageName(),
+          ui_origin: uiOrigin,
+          build_round: TK_BUILD_ROUND,
+        });
+        const req = TK_ORIG_FETCH(buildApiUrl("/_framework/logs/bridge", sess), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-TitanKron-Verifier-Id": sess.verifier_id,
+            "X-TitanKron-UI-Id": resolvePageName(),
+            "X-TitanKron-UI-Origin": uiOrigin,
+          },
+          body: JSON.stringify(enriched),
+          keepalive: true,
+        }).then(function (resp) {
+          return resp.json().catch(function () { return {}; });
+        }).then(function (data) {
+          if (data && data.session_active === false) {
+            deactivateVerifier(false);
+          }
+        }).catch(function () {});
+        pendingLogPosts.push(req);
+      }
+
+      window.__TITANKRON_FLUSH_LOGS = function () {
+        return Promise.all(pendingLogPosts.slice());
+      };
+
+      async function bootShell() {
+        const pageName = resolvePageName();
+        const [placementResp, registryResp] = await Promise.all([
+          fetch("/_framework/placement_graph.json"),
+          fetch("/_framework/registry.json"),
+        ]);
+        const placementGraph = placementResp.ok ? await placementResp.json() : {};
+        const registry = registryResp.ok ? await registryResp.json() : {};
+
+        const engine = window.IsolatedFrameworkEngine.createEngine({
+          logSink: sendLogToFramework,
+        });
+
+        const booted = await engine.boot(pageName, {
+          placementGraph: placementGraph,
+          registry: registry,
+          loadFile: async function (relativePath) {
+            const resp = await fetch("/_framework/" + relativePath);
+            if (!resp.ok) {
+              return null;
+            }
+            return await resp.text();
+          },
+        });
+
+        window.__TITANKRON_RUNTIME = {
+          page: booted.page,
+          loaded: booted.loaded,
+          engine: engine,
+          bus: booted.bus,
+        };
+        return window.__TITANKRON_RUNTIME;
+      }
+
+      window.__TITANKRON_BOOT_PROMISE = bootShell();
+    })();
+  </script>
+</body>
+</html>
