@@ -31,7 +31,7 @@ def handle(inputs):
 
     route_config = assets.get('route_config')
     if route_config is None:
-        route_config = {'route_id': 'mcp-scrape-access', 'target_component': 'srv-scrape-api'}
+        route_config = {'route_id': 'mcp-internal-scrape', 'target_component': 'srv-scrape-api'}
         assets['route_config'] = route_config
 
     ALLOWED_TARGETS = {'google_search', 'non_login_protected_sites'}
@@ -69,9 +69,9 @@ def handle(inputs):
         bucket['count'] += 1
         rate_limit_state['buckets'][rate_limit_key] = bucket
 
-    # Prepare scrape request for forwarding to srv-scrape-api via route_id 'mcp-scrape-access'
+    # Prepare scrape request for forwarding to srv-scrape-api via route_id 'mcp-internal-scrape'
     scrape_request = {
-        'route_id': route_config.get('route_id', 'mcp-scrape-access'),
+        'route_id': route_config.get('route_id', 'mcp-internal-scrape'),
         'target': target,
         'query': query,
         'usage': 'personal_use_only'

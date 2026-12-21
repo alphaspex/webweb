@@ -67,7 +67,7 @@ class LinkParser(html.parser.HTMLParser):
             self._in_style = False
 
     def handle_data(self, data):
-        if self._in_script or self._in_style:
+        if self._in_script or self._style:
             return
         stripped = data.strip()
         if stripped:
