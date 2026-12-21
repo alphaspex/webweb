@@ -15,7 +15,28 @@
     (function () {
       "use strict";
 
-      function resolvePageName() {
+      function collectDeclaredPages(placementGraph) {
+        const pages = [];
+        const seen = {};
+        if (!placementGraph || typeof placementGraph !== "object") {
+          return pages;
+        }
+        const comps = Object.keys(placementGraph).sort();
+        for (let i = 0; i < comps.length; i += 1) {
+          const entry = placementGraph[comps[i]];
+          const list = entry && Array.isArray(entry.pages) ? entry.pages : [];
+          for (let j = 0; j < list.length; j += 1) {
+            const slug = String(list[j] || "").trim();
+            if (slug && slug !== "shared" && !seen[slug]) {
+              seen[slug] = true;
+              pages.push(slug);
+            }
+          }
+        }
+        return pages;
+      }
+
+      function resolvePageName(placementGraph) {
         const params = new URLSearchParams(window.location.search || "");
         const fromQuery = params.get("page");
         if (fromQuery && fromQuery.trim() !== "") {
@@ -28,13 +49,23 @@
             return rest;
           }
         }
+        const declared = collectDeclaredPages(placementGraph);
+        if (path !== "/" && path.startsWith("/")) {
+          const segs = path.split("/").filter(function (s) { return s !== ""; });
+          if (segs.length === 1 && declared.indexOf(segs[0]) !== -1) {
+            return segs[0];
+          }
+        }
+        if (declared.length > 0 && declared.indexOf("home") === -1) {
+          return declared[0];
+        }
         return "home";
       }
 
       const pendingLogPosts = [];
 
       const TK_VERIFIER_STORAGE_KEY = "titankron_verifier_session";
-      const TK_BUILD_ROUND = 3;
+      const TK_BUILD_ROUND = 4;
       const TK_ORIG_FETCH = window.fetch ? window.fetch.bind(window) : null;
 
       function normalizeApiBase(raw) {
@@ -253,13 +284,13 @@
       };
 
       async function bootShell() {
-        const pageName = resolvePageName();
         const [placementResp, registryResp] = await Promise.all([
           fetch("/_framework/placement_graph.json"),
           fetch("/_framework/registry.json"),
         ]);
         const placementGraph = placementResp.ok ? await placementResp.json() : {};
         const registry = registryResp.ok ? await registryResp.json() : {};
+        const pageName = resolvePageName(placementGraph);
 
         const engine = window.IsolatedFrameworkEngine.createEngine({
           logSink: sendLogToFramework,
@@ -282,11 +313,24 @@
           loaded: booted.loaded,
           engine: engine,
           bus: booted.bus,
+          bootErrors: booted.bootErrors || [],
         };
         return window.__TITANKRON_RUNTIME;
       }
 
-      window.__TITANKRON_BOOT_PROMISE = bootShell();
+      window.__TITANKRON_BOOT_PROMISE = bootShell().catch(function (err) {
+        const msg = String(err && err.message ? err.message : err);
+        if (typeof console !== "undefined" && typeof console.error === "function") {
+          console.error("[TitanKron Shell] boot failed:", err);
+        }
+        sendLogToFramework({
+          event: "boot_error",
+          phase: "shell",
+          error: msg,
+          timestamp: new Date().toISOString(),
+        });
+        return { page: null, loaded: [], error: msg };
+      });
     })();
   </script>
 </body>

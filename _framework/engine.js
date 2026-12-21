@@ -25,6 +25,97 @@
     return typeof document !== "undefined" && document !== null && typeof document.createElement === "function";
   }
 
+  function isAsciiLetter(code) {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  }
+
+  /**
+   * Plain-string HTML markup detector (zero regex, §4).
+   * Matches strings like "<style>...", "<div>...", "<!-- ... -->", "</p>" while
+   * keeping math/plain strings like "2 < 5 and 8 > 3" as plain textContent.
+   */
+  function looksLikeHtmlMarkup(text) {
+    if (typeof text !== "string" || text.length < 3) {
+      return false;
+    }
+    const lt = text.indexOf("<");
+    if (lt === -1 || lt + 1 >= text.length) {
+      return false;
+    }
+    const gt = text.indexOf(">", lt + 1);
+    if (gt === -1) {
+      return false;
+    }
+    const nextCode = text.charCodeAt(lt + 1);
+    return isAsciiLetter(nextCode) || nextCode === 47 || nextCode === 33; // A-Z, a-z, '/', '!'
+  }
+
+  function sanitizeDomTree(rootNode) {
+    if (!rootNode || !rootNode.childNodes) {
+      return;
+    }
+    const children = [];
+    for (let i = 0; i < rootNode.childNodes.length; i += 1) {
+      children.push(rootNode.childNodes[i]);
+    }
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (!child || child.nodeType !== 1) {
+        continue;
+      }
+      const tagUpper = String(child.tagName || "").toUpperCase();
+      if (tagUpper === "SCRIPT") {
+        if (child.parentNode) {
+          child.parentNode.removeChild(child);
+        }
+        continue;
+      }
+      if (child.attributes && child.attributes.length > 0) {
+        const toRemove = [];
+        for (let a = 0; a < child.attributes.length; a += 1) {
+          const attr = child.attributes[a];
+          const attrName = String(attr.name || "").toLowerCase();
+          const attrVal = String(attr.value || "").trim().toLowerCase();
+          if (attrName.startsWith("on")) {
+            toRemove.push(attr.name);
+          } else if (
+            (attrName === "href" || attrName === "src" || attrName === "action" || attrName === "formaction") &&
+            (attrVal.startsWith("javascript:") || attrVal.startsWith("vbscript:"))
+          ) {
+            toRemove.push(attr.name);
+          }
+        }
+        for (let r = 0; r < toRemove.length; r += 1) {
+          child.removeAttribute(toRemove[r]);
+        }
+      }
+      sanitizeDomTree(child);
+    }
+  }
+
+  function appendSanitizedMarkup(parentEl, htmlString) {
+    if (!parentEl || !hasDom()) {
+      return;
+    }
+    const tpl = document.createElement("template");
+    if (tpl && tpl.content && typeof tpl.innerHTML === "string") {
+      tpl.innerHTML = String(htmlString);
+      sanitizeDomTree(tpl.content);
+      parentEl.appendChild(tpl.content);
+      return;
+    }
+    const wrapper = document.createElement("div");
+    wrapper.innerHTML = String(htmlString);
+    sanitizeDomTree(wrapper);
+    while (wrapper.firstChild) {
+      parentEl.appendChild(wrapper.firstChild);
+    }
+  }
+
+  function isDomNode(val) {
+    return typeof Node !== "undefined" && val instanceof Node;
+  }
+
   function applyProps(el, props) {
     if (!el || !props || typeof props !== "object") {
       return;
@@ -40,8 +131,27 @@
         }
       } else if (k === "className") {
         el.setAttribute("class", String(v));
+      } else if ((k === "innerHTML" || k === "html") && typeof v === "string") {
+        el.textContent = "";
+        appendSanitizedMarkup(el, v);
+      } else if (k === "textContent" && v !== undefined && v !== null) {
+        el.textContent = String(v);
+      } else if (typeof v === "boolean") {
+        if (v) {
+          el.setAttribute(k, "");
+        } else {
+          el.removeAttribute(k);
+        }
+        try {
+          el[k] = v;
+        } catch (_e) {}
       } else if (v !== undefined && v !== null) {
         el.setAttribute(k, String(v));
+        if (k === "value") {
+          try {
+            el.value = String(v);
+          } catch (_e) {}
+        }
       }
     }
   }
@@ -80,18 +190,49 @@
         capabilities[component] = {};
       }
 
+      function attachContent(node, tagLower, content) {
+        if (content === undefined || content === null) {
+          return;
+        }
+        if (isDomNode(content)) {
+          node.appendChild(content);
+          return;
+        }
+        if (Array.isArray(content)) {
+          for (let i = 0; i < content.length; i += 1) {
+            attachContent(node, tagLower, content[i]);
+          }
+          return;
+        }
+        const text = String(content);
+        if (
+          tagLower === "style" ||
+          tagLower === "textarea" ||
+          tagLower === "script" ||
+          tagLower === "code" ||
+          tagLower === "pre"
+        ) {
+          node.textContent = text;
+        } else if (looksLikeHtmlMarkup(text)) {
+          appendSanitizedMarkup(node, text);
+        } else if (node.childNodes && node.childNodes.length > 0) {
+          node.appendChild(document.createTextNode(text));
+        } else {
+          node.textContent = text;
+        }
+      }
+
       return {
         html: function (tag, id, props, content) {
           let node;
           if (hasDom()) {
-            node = document.createElement(tag);
+            const cleanTag = String(tag || "div").trim() || "div";
+            node = document.createElement(cleanTag);
             if (id) {
               node.id = id;
             }
             applyProps(node, props);
-            if (content !== undefined && content !== null) {
-              node.textContent = String(content);
-            }
+            attachContent(node, cleanTag.toLowerCase(), content);
           } else {
             node = { kind: "html", tag: tag, id: id, props: props || {}, content: content || "" };
           }
@@ -148,15 +289,23 @@
           if (!hasDom()) {
             return { mounted: ownElements.length, containerId: containerId, headless: true };
           }
-          const container = containerId ? document.getElementById(containerId) : document.body;
+          let container = containerId ? document.getElementById(containerId) : document.body;
+          if (!container && containerId) {
+            container = document.getElementById("app-root") || document.body;
+          }
           if (!container) {
             return { mounted: 0, containerId: containerId, missing: true };
           }
-          // Mount ONLY this component's elements (§6.6).
+          // Mount ONLY top-level elements owned by this component that are not already nested inside a parent (§6.6).
+          let mounted = 0;
           for (let i = 0; i < ownElements.length; i += 1) {
-            container.appendChild(ownElements[i]);
+            const el = ownElements[i];
+            if (el && !el.parentNode) {
+              container.appendChild(el);
+              mounted += 1;
+            }
           }
-          return { mounted: ownElements.length, containerId: containerId };
+          return { mounted: mounted, containerId: container.id || containerId };
         },
         expose: function (name, fn, _comment) {
           if (typeof name !== "string" || name.trim() === "" || typeof fn !== "function") {
@@ -186,7 +335,14 @@
           if (!hasDom() || typeof handler !== "function") {
             return false;
           }
-          const el = document.getElementById(targetId);
+          let cleanId = String(targetId || "").trim();
+          if (cleanId.startsWith("#")) {
+            cleanId = cleanId.slice(1);
+          }
+          if (!cleanId) {
+            return false;
+          }
+          const el = document.getElementById(cleanId);
           if (!el) {
             return false;
           }
@@ -265,6 +421,25 @@
       return loaded.names;
     }
 
+    function reportBootError(pageName, component, phase, err) {
+      const msg = String(err && err.message ? err.message : err);
+      if (typeof console !== "undefined" && typeof console.error === "function") {
+        console.error("[TitanKron Engine] boot error in " + component + " (" + phase + "):", err);
+      }
+      if (typeof opts.logSink === "function") {
+        try {
+          opts.logSink({
+            event: "boot_error",
+            page: pageName,
+            component: component,
+            phase: phase,
+            error: msg,
+            timestamp: Core.now(),
+          });
+        } catch (_e) {}
+      }
+    }
+
     async function boot(pageName, bootOptions) {
       const cfg = bootOptions || {};
       const placementGraph = cfg.placementGraph || {};
@@ -294,7 +469,9 @@
 
       // §6.6: shared components allowed for this page FIRST -> then page-local.
       const ordered = sharedList.concat(localList);
+      const loadedSources = [];
       const loadedOrder = [];
+      const bootErrors = [];
 
       for (let i = 0; i < ordered.length; i += 1) {
         const item = ordered[i];
@@ -305,23 +482,55 @@
         if (shapeSrc === null || shapeSrc === undefined) {
           throw new Error("Missing required shape file for component '" + comp + "': " + base + "_shape.js");
         }
-        executeMarkedFile(shapeSrc, function (fns) { return makeShapeCtx(comp, fns); });
-
-        // Missing action/bridge files are safe (§6.6).
-        const actionSrc = await loadFile(base + "_action.js");
-        if (typeof actionSrc === "string" && actionSrc.trim() !== "") {
-          executeMarkedFile(actionSrc, function (fns) { return makeActionCtx(comp, fns, bus); });
-        }
-
         const bridgeSrc = await loadFile(base + "_bridge.js");
-        if (typeof bridgeSrc === "string" && bridgeSrc.trim() !== "") {
-          executeMarkedFile(bridgeSrc, function (fns) { return makeBridgeCtx(comp, fns, bus); });
-        }
-
-        loadedOrder.push(comp);
+        const actionSrc = await loadFile(base + "_action.js");
+        loadedSources.push({
+          component: comp,
+          shapeSrc: shapeSrc,
+          bridgeSrc: bridgeSrc,
+          actionSrc: actionSrc,
+        });
       }
 
-      return { page: pageName, loaded: loadedOrder, bus: bus };
+      // Pass 1: Execute ALL shape files first so DOM nodes and ctx.expose capabilities exist.
+      for (let i = 0; i < loadedSources.length; i += 1) {
+        const item = loadedSources[i];
+        try {
+          executeMarkedFile(item.shapeSrc, function (fns) { return makeShapeCtx(item.component, fns); });
+        } catch (err) {
+          bootErrors.push({ component: item.component, phase: "shape", error: String(err && err.message ? err.message : err) });
+          reportBootError(pageName, item.component, "shape", err);
+        }
+      }
+
+      // Pass 2: Execute ALL bridge files BEFORE actions so init-time ctx.emit() routes cleanly.
+      for (let i = 0; i < loadedSources.length; i += 1) {
+        const item = loadedSources[i];
+        if (typeof item.bridgeSrc === "string" && item.bridgeSrc.trim() !== "") {
+          try {
+            executeMarkedFile(item.bridgeSrc, function (fns) { return makeBridgeCtx(item.component, fns, bus); });
+          } catch (err) {
+            bootErrors.push({ component: item.component, phase: "bridge", error: String(err && err.message ? err.message : err) });
+            reportBootError(pageName, item.component, "bridge", err);
+          }
+        }
+      }
+
+      // Pass 3: Execute ALL action files last (all DOM nodes, capabilities, and routes are ready).
+      for (let i = 0; i < loadedSources.length; i += 1) {
+        const item = loadedSources[i];
+        if (typeof item.actionSrc === "string" && item.actionSrc.trim() !== "") {
+          try {
+            executeMarkedFile(item.actionSrc, function (fns) { return makeActionCtx(item.component, fns, bus); });
+          } catch (err) {
+            bootErrors.push({ component: item.component, phase: "action", error: String(err && err.message ? err.message : err) });
+            reportBootError(pageName, item.component, "action", err);
+          }
+        }
+        loadedOrder.push(item.component);
+      }
+
+      return { page: pageName, loaded: loadedOrder, bus: bus, bootErrors: bootErrors };
     }
 
     return {

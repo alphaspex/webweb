@@ -82,6 +82,21 @@ def _format_cookie_header(cookie_item):
     return morsel.OutputString()
 
 
+def _known_frontend_pages(abs_root):
+    """Collect declared frontend page slugs from placement_graph.json (excluding 'shared')."""
+    pg = core.read_json(core.project_path(abs_root, core.PLACEMENT_GRAPH), default={}) or {}
+    pages = set()
+    if isinstance(pg, dict):
+        for entry in pg.values():
+            if not isinstance(entry, dict):
+                continue
+            for p in entry.get("pages") or []:
+                slug = str(p or "").strip()
+                if slug and slug != core.SHARED_PAGE and "/" not in slug:
+                    pages.add(slug)
+    return pages
+
+
 def _build_handler_class(project_root, engine):
     abs_root = os.path.abspath(project_root)
     pages_dir = core.project_path(abs_root, core.PAGES_DIR)
@@ -302,11 +317,17 @@ def _build_handler_class(project_root, engine):
                 self._send_json(400, {"ok": False, "error": "Path must start with '/'."})
                 return
 
-            # Browser HTML shell routes
-            if method == "GET" and (norm_path == "/" or norm_path.startswith("/page/")):
-                with open(SHELL_HTML_PATH, "rb") as handle:
-                    self._send_bytes(200, handle.read(), "text/html; charset=utf-8")
-                return
+            # Browser HTML shell routes (/, /page/<name>, and clean /<page_name> from placement_graph.json)
+            if method == "GET":
+                is_shell_route = (norm_path == "/" or norm_path.startswith("/page/"))
+                if not is_shell_route and norm_path.count("/") == 1 and (norm_path, "GET") not in engine.routes:
+                    slug = norm_path[1:]
+                    if slug and slug in _known_frontend_pages(abs_root):
+                        is_shell_route = True
+                if is_shell_route:
+                    with open(SHELL_HTML_PATH, "rb") as handle:
+                        self._send_bytes(200, handle.read(), "text/html; charset=utf-8")
+                    return
 
             # ID-021: Deploy health & build_round readiness endpoint.
             if method == "GET" and norm_path == "/_framework/health":
