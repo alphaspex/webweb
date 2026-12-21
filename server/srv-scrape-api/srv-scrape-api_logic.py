@@ -140,17 +140,17 @@ def handle(inputs):
 
     expected_token = os.environ.get('SCRAPE_API_TOKEN')
     if not expected_token or token != expected_token:
-        return {'_response': {'status': 401, 'body_bytes': b'{"error": "unauthorized"}', 'content_type': 'application/json'}}
+        return {'_response': {'status': 401, 'body_bytes': b'{\"error\": \"unauthorized\"}', 'content_type': 'application/json'}}
 
     if not url:
-        return {'_response': {'status': 400, 'body_bytes': b'{"error": "url is required"}', 'content_type': 'application/json'}}
+        return {'_response': {'status': 400, 'body_bytes': b'{\"error\": \"url is required\"}', 'content_type': 'application/json'}}
 
     if query is not None and query.strip() == '':
-        return {'_response': {'status': 400, 'body_bytes': b'{"error": "query must not be empty"}', 'content_type': 'application/json'}}
+        return {'_response': {'status': 400, 'body_bytes': b'{\"error\": \"query must not be empty\"}', 'content_type': 'application/json'}}
 
     limiter = get_rate_limiter(token)
     if not limiter.allow():
-        return {'_response': {'status': 429, 'body_bytes': b'{"error": "rate limit exceeded"}', 'content_type': 'application/json'}}
+        return {'_response': {'status': 429, 'body_bytes': b'{\"error\": \"rate limit exceeded\"}', 'content_type': 'application/json'}}
 
     cache_key = f"{url}|{query or ''}"
     with _cache_lock:
@@ -161,10 +161,10 @@ def handle(inputs):
     status, body, error = fetch_url(url)
 
     if error == 'response_too_large':
-        return {'_response': {'status': 502, 'body_bytes': b'{"error": "response too large"}', 'content_type': 'application/json'}}
+        return {'_response': {'status': 502, 'body_bytes': b'{\"error\": \"response too large\"}', 'content_type': 'application/json'}}
 
     if status is None:
-        return {'_response': {'status': 502, 'body_bytes': b'{"error": "target unreachable"}', 'content_type': 'application/json'}}
+        return {'_response': {'status': 502, 'body_bytes': b'{\"error\": \"target unreachable\"}', 'content_type': 'application/json'}}
 
     if status != 200:
         return {'cached': False, 'results': [], 'status': f'http_{status}'}
